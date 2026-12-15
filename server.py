@@ -3,6 +3,7 @@ import time
 
 store = {}  # our in-memory database
 expires = {}
+WRONGTYPE = b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
 
 async def read_command(reader):
     line = await reader.readline()
@@ -32,6 +33,9 @@ def integer(n):
 def error(s):
     return f"-ERR {s}\r\n".encode()
 
+def array(items):
+    return f"*{len(items)}\r\n".encode() + b"".join(bulk(i) for i in items)
+
 def execute(args):
     cmd = args[0].upper()
     if cmd == "PING":
@@ -48,7 +52,10 @@ def execute(args):
         return b"+OK\r\n"
     if cmd == "GET" and len(args) == 2:
         check_expired(args[1])
-        return bulk(store.get(args[1]))
+        value = store.get(args[1])
+        if isinstance(value, list):
+            return WRONGTYPE
+        return bulk(value)
     if cmd == "DEL" and len(args) >= 2:
         count = 0
         for k in args[1:]:
@@ -57,6 +64,35 @@ def execute(args):
             if store.pop(k, None) is not None:
                 count += 1
         return integer(count)
+    if cmd in ("LPUSH", "RPUSH") and len(args) >= 3:
+        key = args[1]
+        check_expired(key)
+        lst = store.setdefault(key, [])
+        if not isinstance(lst, list):
+            return WRONGTYPE
+        for value in args[2:]:
+            if cmd == "LPUSH":
+                lst.insert(0, value)
+            else:
+                lst.append(value)
+        return integer(len(lst))
+    if cmd == "LRANGE" and len(args) == 4:
+        key = args[1]
+        check_expired(key)
+        lst = store.get(key, [])
+        if not isinstance(lst, list):
+            return WRONGTYPE
+        try:
+            start, stop = int(args[2]), int(args[3])
+        except ValueError:
+            return error("value is not an integer or out of range")
+        if start < 0:
+            start += len(lst)
+        if stop < 0:
+            stop += len(lst)
+        if stop < 0:
+            return array([])
+        return array(lst[max(start, 0) : stop + 1])
     if cmd == "EXPIRE" and len(args) == 3:
         key = args[1]
         check_expired(key)
