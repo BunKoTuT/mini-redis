@@ -26,15 +26,20 @@ def bulk(s):
 def now_ms():
     return int(time.time() * 1000)
 
+def integer(n):
+    return f":{n}\r\n".encode()
+
 def execute(args):
     cmd = args[0].upper()
-    key = args[1]
     if cmd == "PING":
         return b"+PONG\r\n"
     if cmd == "SET" and len(args) >= 3:
-        store[args[1]] = args[2]
-        if args[3].upper() == "PX" and len(args) >= 5:
+        key = args[1]
+        store[key] = args[2]
+        if len(args) >= 5 and args[3].upper() == "PX":
             expires[key] = now_ms() + int(args[4])
+        elif len(args) >= 5 and args[3].upper() == "EX":
+            expires[key] = now_ms() + int(args[4]) * 1000
         else:
             expires.pop(key, None)
         return b"+OK\r\n"
@@ -42,15 +47,31 @@ def execute(args):
         check_expired(args[1])
         return bulk(store.get(args[1]))
     if cmd == "DEL" and len(args) >= 2:
-        count = sum(1 for k in args[1:] if store.pop(k, None) is not None)
-        return f":{count}\r\n".encode()
-    if cmd == "EXPIRE" and len(args) >= 2:
-        return
+        count = 0
+        for k in args[1:]:
+            check_expired(k)
+            expires.pop(k, None)
+            if store.pop(k, None) is not None:
+                count += 1
+        return integer(count)
+    if cmd == "EXPIRE" and len(args) == 3:
+        key = args[1]
+        check_expired(key)
+        if key not in store:
+            return integer(0)
+        expires[key] = now_ms() + int(args[2]) * 1000
+        return integer(1)
+    if cmd == "TTL" and len(args) == 2:
+        key = args[1]
+        check_expired(key)
+        if key not in store:
+            return integer(-2)
+        if key not in expires:
+            return integer(-1)
+        return integer((expires[key] - now_ms() + 500) // 1000)
     return f"-ERR unknown command '{args[0]}'\r\n".encode()
 
 def check_expired(key):
-    # TODO: if key is in expires and the time has passed,
-    #       delete it from both store and expires
     if key in expires and now_ms() >= expires[key]:
         store.pop(key, None)
         expires.pop(key, None)
