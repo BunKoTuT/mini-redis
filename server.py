@@ -1,5 +1,6 @@
 import asyncio
 import time
+import random
 
 store = {}  # our in-memory database
 expires = {}
@@ -35,6 +36,14 @@ def error(s):
 
 def array(items):
     return f"*{len(items)}\r\n".encode() + b"".join(bulk(i) for i in items)
+
+async def active_expire():
+    while True:
+        await asyncio.sleep(0.1)
+        if (expires):
+            for key in random.sample(list(expires), min(20, len(expires))):
+                check_expired(key)
+
 
 def execute(args):
     cmd = args[0].upper()
@@ -134,6 +143,7 @@ def check_expired(key):
     if key in expires and now_ms() >= expires[key]:
         store.pop(key, None)
         expires.pop(key, None)
+        print("expired:", key)
 
 async def handle_client(reader, writer):
     try:
@@ -147,6 +157,7 @@ async def handle_client(reader, writer):
         writer.close()
 
 async def main():
+    asyncio.create_task(active_expire())
     server = await asyncio.start_server(handle_client, "127.0.0.1", 6380)
     print("Listening on 6380")
     async with server:
