@@ -1,10 +1,14 @@
 import asyncio
 import time
 import random
+import os
 
 store = {}  # our in-memory database
 expires = {}
 WRONGTYPE = b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+AOF_FILE = "appendonly.aof"
+WRITE_COMMANDS = {"SET", "DEL", "EXPIRE", "PEXPIREAT", "INCR", "LPUSH", "RPUSH"}
+aof = None
 
 async def read_command(reader):
     line = await reader.readline()
@@ -136,6 +140,13 @@ def execute(args):
             return error("value is not an integer or out of range")
         store[key] = str(number)
         return integer(number)
+    if cmd == "PEXPIREAT" and len(args) == 3:
+        key = args[1]
+        check_expired(key)
+        if key not in store:
+            return integer(0)
+        expires[key] = int(args[2])
+        return integer(1)
     
     return f"-ERR unknown command '{args[0]}'\r\n".encode()
 
@@ -143,24 +154,58 @@ def check_expired(key):
     if key in expires and now_ms() >= expires[key]:
         store.pop(key, None)
         expires.pop(key, None)
-        print("expired:", key)
+
+def log_write(args):
+    cmd = args[0].upper()
+    if cmd == "SET":
+        aof.write(array(args[:3]))
+        if args[1] in expires:
+            aof.write(array(["PEXPIREAT", args[1], str(expires[args[1]])]))
+    elif cmd == "EXPIRE":
+        if args[1] in expires:
+            aof.write(array(["PEXPIREAT", args[1], str(expires[args[1]])]))
+    else:
+        aof.write(array(args))
+    aof.flush()
+
+async def load_aof():
+    if not os.path.exists(AOF_FILE):
+        return
+    reader = asyncio.StreamReader()
+
+    with open(AOF_FILE, "rb") as f:
+        reader.feed_data(f.read())
+    reader.feed_eof()
+    count = 0
+    while (args := await read_command(reader)) is not None:
+        execute(args)
+        count += 1
+    print(f"Loaded {count} commands from {AOF_FILE}")
 
 async def handle_client(reader, writer):
     try:
         while (args := await read_command(reader)) is not None:
-            if args:
-                writer.write(execute(args))
-                await writer.drain()
+            if not args:
+                continue
+            response = execute(args)
+            if args[0].upper() in WRITE_COMMANDS and not response.startswith(b"-"):
+                log_write(args)
+            writer.write(response)
+            await writer.drain()
     except (ConnectionResetError, asyncio.IncompleteReadError):
         pass
     finally:
         writer.close()
 
 async def main():
+    global aof
+    await load_aof()
+    aof = open(AOF_FILE, "ab")
     asyncio.create_task(active_expire())
     server = await asyncio.start_server(handle_client, "127.0.0.1", 6380)
     print("Listening on 6380")
     async with server:
         await server.serve_forever()
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
