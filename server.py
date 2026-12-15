@@ -29,6 +29,9 @@ def now_ms():
 def integer(n):
     return f":{n}\r\n".encode()
 
+def error(s):
+    return f"-ERR {s}\r\n".encode()
+
 def execute(args):
     cmd = args[0].upper()
     if cmd == "PING":
@@ -69,6 +72,26 @@ def execute(args):
         if key not in expires:
             return integer(-1)
         return integer((expires[key] - now_ms() + 500) // 1000)
+    if cmd == "EXISTS" and len(args) >= 2:
+        count = 0
+        for key in args[1:]:
+            check_expired(key)
+            if key in store:
+                count += 1
+        return integer(count)
+    if cmd == "INCR" and len(args) == 2:
+        key = args[1]
+        check_expired(key)
+        value = store.get(key, "0")
+        if isinstance(value, list):
+            return b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+        try:
+            number = int(value) + 1
+        except ValueError:
+            return error("value is not an integer or out of range")
+        store[key] = str(number)
+        return integer(number)
+    
     return f"-ERR unknown command '{args[0]}'\r\n".encode()
 
 def check_expired(key):
